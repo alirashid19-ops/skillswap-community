@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, Alert, Platform } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { MapPin, Clock, Check, X, Send, Sparkles, CalendarClock, PlusCircle, ArrowLeft, ShieldCheck, Video, Phone, CalendarPlus, Download } from 'lucide-react-native';
+import { MapPin, Clock, Check, X, Send, CalendarClock, PlusCircle, ArrowLeft, ShieldCheck, Video, Phone, CalendarPlus, Download, ChevronDown, ChevronUp } from 'lucide-react-native';
 import Colors from '../../constants/colors';
 import { useSkillSwaps } from '../../providers/skill-swaps';
 import { useCurrentUser } from '../../providers/current-user';
@@ -14,11 +14,11 @@ import { addSwapToCalendar, exportSwapToICalendar } from '../../lib/calendar';
 type TimeSuggestion = { id: string; label: string; startISO: string; endISO: string };
 
 const statusCopy: Record<SkillSwapStatus, { title: string; accent: string; description: string }> = {
-  pending: { title: 'Waiting for confirmation', accent: '#F97316', description: 'Your invite is in their inbox.' },
-  negotiating: { title: 'Crafting the exchange', accent: '#60A5FA', description: 'Both sides are fine-tuning the schedule.' },
-  scheduled: { title: 'Session confirmed', accent: '#34D399', description: 'Everything is locked. Get ready!' },
+  pending: { title: 'Waiting for a reply', accent: '#F97316', description: 'We’ll let you know as soon as they respond.' },
+  negotiating: { title: 'Choosing a time', accent: '#60A5FA', description: 'You’re both picking a time that works.' },
+  scheduled: { title: 'Session booked!', accent: '#34D399', description: 'You’re all set — here are the details.' },
   declined: { title: 'Swap declined', accent: '#F87171', description: 'This swap was declined.' },
-  completed: { title: 'Swap completed', accent: '#A855F7', description: 'Share a review with your partner.' },
+  completed: { title: 'Swap completed', accent: '#A855F7', description: 'Nice work! Share a review with your partner.' },
 };
 
 const buildTimeSuggestions = (): TimeSuggestion[] => {
@@ -31,14 +31,14 @@ const buildTimeSuggestions = (): TimeSuggestion[] => {
     const end = new Date(start.getTime() + c.dur * 60000);
     return {
       id: `suggest-${c.offsetHours}-${c.dur}`,
-      label: start.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+      label: start.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
       startISO: start.toISOString(),
       endISO: end.toISOString(),
     };
   });
 };
 
-const formatTimestamp = (ts: string) => new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const formatTimestamp = (ts: string) => new Date(ts).toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 const classifySlotStatus = (slot: SwapTimeProposal) => {
   if (slot.status === 'accepted') return { label: 'Locked in', color: '#34D399' };
@@ -58,11 +58,15 @@ export default function SwapDetailScreen() {
   const [selectedSuggestions, setSelectedSuggestions] = useState<TimeSuggestion[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isSyncingCalendar, setIsSyncingCalendar] = useState<boolean>(false);
+  const [showTimePanel, setShowTimePanel] = useState<boolean>(false);
+  const [showLocationEdit, setShowLocationEdit] = useState<boolean>(false);
+  const [messagesOverride, setMessagesOverride] = useState<boolean | null>(null);
 
   const swap = useMemo(() => id ? swaps.find((s) => s.id === id) : undefined, [swaps, id]);
   const allSkills = useMemo<SkillWithUser[]>(() => getSkillsWithUsers(), []);
   const skillsMap = useMemo(() => { const m = new Map<string, SkillWithUser>(); allSkills.forEach((s) => m.set(s.id, s)); return m; }, [allSkills]);
   const timeSuggestions = useMemo(() => buildTimeSuggestions(), []);
+  const showMessages = messagesOverride ?? (swap?.status !== 'scheduled');
 
   const partner = useMemo(() => {
     if (!swap) return undefined;
@@ -85,6 +89,11 @@ export default function SwapDetailScreen() {
   const isRecipient = useMemo(() => swap ? swap.recipientId === currentUser.id : false, [swap, currentUser.id]);
   const headerCopy = useMemo(() => swap ? statusCopy[swap.status] : undefined, [swap]);
   const sortedNotes = useMemo(() => swap ? [...swap.negotiationNotes].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) : [], [swap]);
+  const acceptedSlot = useMemo(() => swap?.proposedTimes.find((t) => t.id === swap.acceptedTimeId), [swap]);
+  const isScheduled = swap?.status === 'scheduled';
+  const isDeciding = swap?.status === 'pending';
+  const isPicking = swap?.status === 'negotiating';
+  const showPickTime = Boolean(swap) && (isDeciding || isPicking);
 
   useEffect(() => {
     if (swap?.locationPreference && locationDraft.length === 0) setLocationDraft(swap.locationPreference);
@@ -100,7 +109,7 @@ export default function SwapDetailScreen() {
   }, []);
 
   const handleSendMessage = useCallback(async () => {
-    if (!swap || messageDraft.trim().length === 0) { setErrorBanner('Add a message before sending.'); return; }
+    if (!swap || messageDraft.trim().length === 0) { setErrorBanner('Type a message first.'); return; }
     setErrorBanner(null);
     const trimmed = messageDraft.trim();
     addMessage({ requestId: swap.id, authorId: currentUser.id, body: trimmed });
@@ -110,10 +119,10 @@ export default function SwapDetailScreen() {
 
   const handleSubmitCounter = useCallback(() => {
     if (!swap) return;
-    if (selectedSuggestions.length === 0) { setErrorBanner('Select at least one time.'); return; }
+    if (selectedSuggestions.length === 0) { setErrorBanner('Pick at least one time.'); return; }
     setErrorBanner(null);
     addCounterProposal({ requestId: swap.id, proposerId: currentUser.id, slots: selectedSuggestions.map((s) => ({ startISO: s.startISO, endISO: s.endISO })), message: counterNotes.trim().length > 0 ? counterNotes.trim() : undefined });
-    setSelectedSuggestions([]); setCounterNotes('');
+    setSelectedSuggestions([]); setCounterNotes(''); setShowTimePanel(false); setMessagesOverride(null);
   }, [addCounterProposal, counterNotes, currentUser.id, selectedSuggestions, swap]);
 
   const handleAcceptSlot = useCallback((slotId: string) => { if (!swap) return; setErrorBanner(null); acceptProposal({ requestId: swap.id, timeId: slotId }); }, [acceptProposal, swap]);
@@ -133,10 +142,10 @@ export default function SwapDetailScreen() {
 
   const handleLocationUpdate = useCallback(() => {
     if (!swap) return;
-    if (locationDraft.trim().length === 0) { setErrorBanner('Add a location.'); return; }
+    if (locationDraft.trim().length === 0) { setErrorBanner('Add a location first.'); return; }
     setErrorBanner(null);
     updateLocation({ requestId: swap.id, location: locationDraft.trim() });
-    setLocationDraft('');
+    setShowLocationEdit(false);
   }, [locationDraft, swap, updateLocation]);
 
   const handleCompleteSwap = useCallback(() => { if (!swap) return; completeSwap(swap.id); }, [completeSwap, swap]);
@@ -177,6 +186,28 @@ export default function SwapDetailScreen() {
     );
   }
 
+  const renderSuggestionChips = () => (
+    <View style={{ gap: 12 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' as const, gap: 10 }}>
+        {timeSuggestions.map((s) => {
+          const active = selectedSuggestions.some((i) => i.id === s.id);
+          return (
+            <TouchableOpacity key={s.id} onPress={() => handleToggleSuggestion(s)} style={[styles.chip, active && styles.chipActive]} testID={`counter-suggestion-${s.id}`}>
+              <Text style={[styles.chipText, active && styles.chipTextActive]}>{s.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {selectedSuggestions.length > 0 && (
+        <Text style={styles.hintText}>{selectedSuggestions.length} time{selectedSuggestions.length > 1 ? 's' : ''} picked</Text>
+      )}
+      <TextInput style={styles.textArea} placeholder="Anything they should know? (optional)" value={counterNotes} onChangeText={setCounterNotes} multiline numberOfLines={2} placeholderTextColor="rgba(148,163,184,0.65)" testID="counter-notes-input" />
+      <TouchableOpacity style={[styles.actionBtn, { backgroundColor: Colors.light.primary }]} onPress={handleSubmitCounter} activeOpacity={0.9} testID="submit-counter-proposal">
+        <PlusCircle size={18} color="#FFFFFF" /><Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Send these times</Text>
+      </TouchableOpacity>
+    </View>
+  );
+
   return (
     <View style={styles.container}>
       <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
@@ -194,7 +225,82 @@ export default function SwapDetailScreen() {
           </View>
         </LinearGradient>
 
-        {swap.status === 'pending' && isRecipient && (
+        {errorBanner && (
+          <View style={styles.errorBanner} testID="swap-error">
+            <X size={16} color="#F87171" /><Text style={styles.errorText}>{errorBanner}</Text>
+          </View>
+        )}
+
+        {/* ── Booked: one clear session card ── */}
+        {isScheduled && (
+          <View style={styles.section}>
+            <View style={styles.sessionCard}>
+              <Text style={styles.sessionLabel}>Your session</Text>
+              <Text style={styles.sessionTime}>{acceptedSlot ? formatTimestamp(acceptedSlot.startISO) : 'Time to be confirmed'}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+                <MapPin size={16} color={Colors.light.textSecondary} />
+                <Text style={styles.sessionLocation}>{swap.locationPreference ?? 'Location to be decided'}</Text>
+                {!showLocationEdit && (
+                  <TouchableOpacity onPress={() => setShowLocationEdit(true)} testID="edit-location-toggle">
+                    <Text style={styles.linkText}>Edit</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+              {showLocationEdit && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <TextInput style={styles.locationInput} placeholder="Where will you meet?" value={locationDraft} onChangeText={setLocationDraft} placeholderTextColor="rgba(148,163,184,0.65)" testID="location-input" />
+                  <TouchableOpacity style={styles.saveBtn} onPress={handleLocationUpdate} activeOpacity={0.9} testID="save-location">
+                    <Text style={{ fontSize: 13, fontWeight: '700' as const, color: '#FFFFFF' }}>Save</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              <View style={styles.swapRow}>
+                <View style={styles.swapChip}>
+                  <Text style={styles.swapChipLabel}>You teach</Text>
+                  <Text style={styles.swapChipValue} numberOfLines={1}>{yourSkill?.title ?? 'Skill TBD'}</Text>
+                </View>
+                <View style={[styles.swapChip, styles.swapChipAlt]}>
+                  <Text style={styles.swapChipLabel}>You learn</Text>
+                  <Text style={styles.swapChipValue} numberOfLines={1}>{counterpartSkill?.title ?? 'Skill TBD'}</Text>
+                </View>
+              </View>
+            </View>
+
+            <TouchableOpacity style={[styles.primaryCta, { backgroundColor: '#8B5CF6' }]} onPress={() => router.push(`/call/${swap.id}?mode=video` as any)} activeOpacity={0.9} testID="start-video-call">
+              <Video size={20} color="#FFFFFF" /><Text style={styles.primaryCtaText}>Join Video Call</Text>
+            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={() => router.push(`/call/${swap.id}?mode=voice` as any)} activeOpacity={0.9} testID="start-voice-call">
+                <Phone size={18} color={Colors.light.text} /><Text style={styles.secondaryBtnText}>Voice Call</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={handleAddToCalendar} activeOpacity={0.9} disabled={isSyncingCalendar || !!swap.calendarEventId} testID="add-to-calendar">
+                <CalendarPlus size={18} color={swap.calendarEventId ? '#10B981' : Colors.light.text} />
+                <Text style={[styles.secondaryBtnText, swap.calendarEventId && { color: '#10B981' }]}>{swap.calendarEventId ? 'Added' : isSyncingCalendar ? 'Syncing…' : 'Add to Calendar'}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity onPress={() => setShowTimePanel((v) => !v)} style={styles.toggleRow} testID="need-different-time-toggle">
+              {showTimePanel ? <ChevronUp size={18} color={Colors.light.primary} /> : <CalendarClock size={18} color={Colors.light.primary} />}
+              <Text style={styles.linkText}>{showTimePanel ? 'Hide time options' : 'Need a different time?'}</Text>
+            </TouchableOpacity>
+            {showTimePanel && (
+              <View style={{ gap: 12 }}>
+                {renderSuggestionChips()}
+                <TouchableOpacity style={styles.exportBtn} onPress={handleExportToICalendar} activeOpacity={0.9} disabled={isSyncingCalendar} testID="export-ical">
+                  <Download size={18} color="#3B82F6" /><Text style={{ fontSize: 14, fontWeight: '700' as const, color: '#3B82F6' }}>Export iCal</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <TouchableOpacity onPress={handleCompleteSwap} style={styles.quietBtn} activeOpacity={0.8} testID="complete-swap">
+              <ShieldCheck size={16} color={Colors.light.textSecondary} />
+              <Text style={styles.quietBtnText}>Mark swap as completed</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* ── New request for me: big accept / decline ── */}
+        {isDeciding && isRecipient && (
           <View style={styles.section}>
             <View style={styles.acceptCard}>
               <Text style={styles.acceptTitle}>You received a swap request</Text>
@@ -211,150 +317,94 @@ export default function SwapDetailScreen() {
           </View>
         )}
 
-        {errorBanner && (
-          <View style={styles.errorBanner} testID="swap-error">
-            <X size={16} color="#F87171" /><Text style={styles.errorText}>{errorBanner}</Text>
-          </View>
-        )}
-
-        <View style={styles.section}>
-          <Text style={styles.heading}>Exchange Overview</Text>
-          <View style={styles.overviewCard}>
-            <View style={{ flexDirection: 'row', gap: 18 }}>
-              <View style={{ flex: 1, gap: 6 }}>
-                <Text style={styles.overviewLabel}>You offer</Text>
-                <Text style={styles.overviewValue}>{yourSkill?.title ?? 'Skill TBD'}</Text>
-              </View>
-              <View style={{ flex: 1, gap: 6 }}>
-                <Text style={styles.overviewLabel}>{partner ? `${partner.name.split(' ')[0]} offers` : 'Partner offers'}</Text>
-                <Text style={styles.overviewValue}>{counterpartSkill?.title ?? 'Skill TBD'}</Text>
-              </View>
-            </View>
-            {swap.locationPreference && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <MapPin size={16} color={Colors.light.primary} />
-                <Text style={{ fontSize: 13, color: Colors.light.primary, fontWeight: '600' as const }}>{swap.locationPreference}</Text>
-              </View>
-            )}
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={styles.heading}>Proposed time slots</Text>
-            <CalendarClock size={18} color={Colors.light.primary} />
-          </View>
-          <View style={{ gap: 12 }}>
-            {swap.proposedTimes.map((slot) => {
-              const meta = classifySlotStatus(slot);
-              return (
-                <View key={slot.id} style={styles.slotCard} testID={`swap-slot-${slot.id}`}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
-                    <Clock size={18} color={meta.color} />
-                    <View style={{ gap: 4 }}>
-                      <Text style={styles.slotPrimary}>{formatTimestamp(slot.startISO)}</Text>
-                      <Text style={[styles.slotSecondary, { color: meta.color }]}>{meta.label}</Text>
-                    </View>
-                  </View>
-                  {slot.status === 'pending' && (
-                    <TouchableOpacity style={styles.slotAcceptBtn} onPress={() => handleAcceptSlot(slot.id)} activeOpacity={0.9} testID={`accept-slot-${slot.id}`}>
-                      <Check size={16} color="#0B1220" /><Text style={{ fontSize: 13, fontWeight: '700' as const, color: '#0B1220' }}>Accept</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              );
-            })}
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <Text style={styles.heading}>Suggest new times</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' as const, gap: 10 }}>
-            {timeSuggestions.map((s) => {
-              const active = selectedSuggestions.some((i) => i.id === s.id);
-              return (
-                <TouchableOpacity key={s.id} onPress={() => handleToggleSuggestion(s)} style={[styles.chip, active && styles.chipActive]} testID={`counter-suggestion-${s.id}`}>
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>{s.label}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-          <TextInput style={styles.textArea} placeholder="Add context" value={counterNotes} onChangeText={setCounterNotes} multiline numberOfLines={3} placeholderTextColor="rgba(148,163,184,0.65)" testID="counter-notes-input" />
-          <View style={{ flexDirection: 'row', gap: 12 }}>
-            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#38BDF8' }]} onPress={handleSubmitCounter} activeOpacity={0.9} testID="submit-counter-proposal">
-              <PlusCircle size={18} color="#0B1220" /><Text style={styles.actionBtnText}>Send counter slots</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.actionBtn, styles.declineBtnStyle]} onPress={handleDeclineSwap} activeOpacity={0.9} testID="decline-swap">
-              <X size={18} color="#991B1B" /><Text style={{ fontSize: 14, fontWeight: '700' as const, color: '#991B1B' }}>Decline</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <Text style={styles.heading}>Location</Text>
-          <View style={styles.locationCard}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <MapPin size={18} color={Colors.light.primary} />
-              <Text style={{ fontSize: 14, fontWeight: '700' as const, color: Colors.light.text }}>Preferred space</Text>
-            </View>
-            <Text style={{ fontSize: 14, color: Colors.light.textSecondary }}>{swap.locationPreference ?? 'No location yet'}</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <TextInput style={styles.locationInput} placeholder="Add or update meetup details" value={locationDraft} onChangeText={setLocationDraft} placeholderTextColor="rgba(148,163,184,0.65)" testID="location-input" />
-              <TouchableOpacity style={styles.saveBtn} onPress={handleLocationUpdate} activeOpacity={0.9} testID="save-location">
-                <Text style={{ fontSize: 13, fontWeight: '700' as const, color: '#FFFFFF' }}>Save</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={styles.heading}>Negotiation thread</Text>
-            <Sparkles size={18} color={Colors.light.primary} />
-          </View>
-          <View style={{ gap: 12 }}>
-            {sortedNotes.map((note) => {
-              const isSelf = note.authorId === currentUser.id;
-              return (
-                <View key={note.id} style={[styles.noteBubble, isSelf ? styles.noteSelf : styles.notePartner]} testID={`swap-note-${note.id}`}>
-                  <Text style={styles.noteBody}>{note.body}</Text>
-                  <Text style={styles.noteTimestamp}>{formatTimestamp(note.createdAt)}</Text>
-                </View>
-              );
-            })}
-          </View>
-          <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
-            <TextInput style={styles.messageInput} placeholder="Drop a note" value={messageDraft} onChangeText={setMessageDraft} placeholderTextColor="rgba(148,163,184,0.65)" testID="message-input" />
-            <TouchableOpacity style={styles.sendBtn} onPress={handleSendMessage} activeOpacity={0.9} disabled={sendMessageMutation.isPending} testID="send-message">
-              {sendMessageMutation.isPending ? <Text style={{ color: '#0B1220', fontSize: 12, fontWeight: '600' as const }}>...</Text> : <Send size={18} color="#0B1220" />}
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {swap.status === 'scheduled' && (
+        {/* ── Picking a time: their offers + suggest alternatives ── */}
+        {showPickTime && (
           <View style={styles.section}>
-            <View style={{ flexDirection: 'row', gap: 12, marginBottom: 12 }}>
-              <TouchableOpacity style={[styles.calendarBtn, swap.calendarEventId && styles.calendarBtnAdded]} onPress={handleAddToCalendar} activeOpacity={0.9} disabled={isSyncingCalendar || !!swap.calendarEventId} testID="add-to-calendar">
-                <CalendarPlus size={18} color={swap.calendarEventId ? '#10B981' : '#FFFFFF'} />
-                <Text style={[styles.calendarBtnText, swap.calendarEventId && { color: '#10B981' }]}>{swap.calendarEventId ? 'Added' : isSyncingCalendar ? 'Syncing...' : 'Add to Calendar'}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.exportBtn} onPress={handleExportToICalendar} activeOpacity={0.9} disabled={isSyncingCalendar} testID="export-ical">
-                <Download size={18} color="#3B82F6" /><Text style={{ fontSize: 14, fontWeight: '700' as const, color: '#3B82F6' }}>Export iCal</Text>
-              </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.heading}>{isDeciding && !isRecipient ? 'Times you suggested' : 'Pick a time'}</Text>
+              <Clock size={18} color={Colors.light.primary} />
             </View>
-            <View style={{ flexDirection: 'row', gap: 12 }}>
-              <TouchableOpacity style={[styles.callBtn, { backgroundColor: '#8B5CF6' }]} onPress={() => router.push(`/call/${swap.id}?mode=video` as any)} activeOpacity={0.9} testID="start-video-call">
-                <Video size={20} color="#FFFFFF" /><Text style={styles.callBtnText}>Video Call</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.callBtn, { backgroundColor: '#10B981' }]} onPress={() => router.push(`/call/${swap.id}?mode=voice` as any)} activeOpacity={0.9} testID="start-voice-call">
-                <Phone size={20} color="#FFFFFF" /><Text style={styles.callBtnText}>Voice Call</Text>
-              </TouchableOpacity>
+            <View style={{ gap: 12 }}>
+              {swap.proposedTimes.map((slot) => {
+                const meta = classifySlotStatus(slot);
+                return (
+                  <View key={slot.id} style={styles.slotCard} testID={`swap-slot-${slot.id}`}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                      <Clock size={18} color={meta.color} />
+                      <View style={{ gap: 4 }}>
+                        <Text style={styles.slotPrimary}>{formatTimestamp(slot.startISO)}</Text>
+                        <Text style={[styles.slotSecondary, { color: meta.color }]}>{meta.label}</Text>
+                      </View>
+                    </View>
+                    {slot.status === 'pending' && (
+                      <TouchableOpacity style={styles.slotAcceptBtn} onPress={() => handleAcceptSlot(slot.id)} activeOpacity={0.9} testID={`accept-slot-${slot.id}`}>
+                        <Check size={16} color="#0B1220" /><Text style={{ fontSize: 13, fontWeight: '700' as const, color: '#0B1220' }}>Accept</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              })}
             </View>
-            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#A855F7' }]} onPress={handleCompleteSwap} activeOpacity={0.9} testID="complete-swap">
-              <ShieldCheck size={18} color="#0F172A" /><Text style={{ fontSize: 14, fontWeight: '700' as const, color: '#0F172A' }}>Mark swap as completed</Text>
+
+            {!showTimePanel && (
+              <TouchableOpacity onPress={() => setShowTimePanel(true)} style={styles.toggleRow} testID="suggest-times-toggle">
+                <PlusCircle size={18} color={Colors.light.primary} />
+                <Text style={styles.linkText}>These don’t work? Suggest other times</Text>
+              </TouchableOpacity>
+            )}
+            {showTimePanel && renderSuggestionChips()}
+
+            <TouchableOpacity onPress={handleDeclineSwap} style={styles.quietBtn} activeOpacity={0.8} testID="decline-swap">
+              <X size={16} color={Colors.light.textSecondary} />
+              <Text style={styles.quietBtnText}>Decline this swap</Text>
             </TouchableOpacity>
           </View>
         )}
+
+        {/* ── Completed / declined summary ── */}
+        {(swap.status === 'completed' || swap.status === 'declined') && (
+          <View style={styles.section}>
+            <View style={styles.overviewCard}>
+              <View style={{ flexDirection: 'row', gap: 18 }}>
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={styles.overviewLabel}>You taught</Text>
+                  <Text style={styles.overviewValue}>{yourSkill?.title ?? 'Skill TBD'}</Text>
+                </View>
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={styles.overviewLabel}>You learned</Text>
+                  <Text style={styles.overviewValue}>{counterpartSkill?.title ?? 'Skill TBD'}</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* ── Messages (collapsed by default once booked) ── */}
+        <View style={styles.section}>
+          <TouchableOpacity onPress={() => setMessagesOverride(!showMessages)} style={styles.toggleRow} testID="messages-toggle">
+            <Text style={styles.heading}>Messages</Text>
+            {showMessages ? <ChevronUp size={18} color={Colors.light.textSecondary} /> : <ChevronDown size={18} color={Colors.light.textSecondary} />}
+          </TouchableOpacity>
+          {showMessages && (
+            <View style={{ gap: 12 }}>
+              {sortedNotes.map((note) => {
+                const isSelf = note.authorId === currentUser.id;
+                return (
+                  <View key={note.id} style={[styles.noteBubble, isSelf ? styles.noteSelf : styles.notePartner]} testID={`swap-note-${note.id}`}>
+                    <Text style={styles.noteBody}>{note.body}</Text>
+                    <Text style={styles.noteTimestamp}>{formatTimestamp(note.createdAt)}</Text>
+                  </View>
+                );
+              })}
+              <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
+                <TextInput style={styles.messageInput} placeholder={`Message ${partner?.name.split(' ')[0] ?? 'partner'}…`} value={messageDraft} onChangeText={setMessageDraft} placeholderTextColor="rgba(148,163,184,0.65)" testID="message-input" />
+                <TouchableOpacity style={styles.sendBtn} onPress={handleSendMessage} activeOpacity={0.9} disabled={sendMessageMutation.isPending} testID="send-message">
+                  {sendMessageMutation.isPending ? <Text style={{ color: '#0B1220', fontSize: 12, fontWeight: '600' as const }}>...</Text> : <Send size={18} color="#0B1220" />}
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </View>
 
         <View style={{ height: 40 }} />
       </ScrollView>
@@ -376,6 +426,22 @@ const styles = StyleSheet.create({
   errorText: { fontSize: 13, color: '#F87171' },
   section: { marginTop: 24, paddingHorizontal: 20, gap: 16 },
   heading: { fontSize: 18, fontWeight: '700' as const, color: Colors.light.text },
+  sessionCard: { backgroundColor: Colors.light.background, borderRadius: 20, padding: 20, gap: 14, borderWidth: 1, borderColor: Colors.light.borderLight },
+  sessionLabel: { fontSize: 12, fontWeight: '700' as const, color: Colors.light.textSecondary, textTransform: 'uppercase' as const, letterSpacing: 0.8 },
+  sessionTime: { fontSize: 19, fontWeight: '800' as const, color: Colors.light.text, lineHeight: 26 },
+  sessionLocation: { fontSize: 14, color: Colors.light.textSecondary, flexShrink: 1 },
+  swapRow: { flexDirection: 'row', gap: 10, marginTop: 2 },
+  swapChip: { flex: 1, backgroundColor: 'rgba(99,102,241,0.08)', borderRadius: 14, padding: 12, gap: 2 },
+  swapChipAlt: { backgroundColor: 'rgba(245,158,11,0.1)' },
+  swapChipLabel: { fontSize: 11, fontWeight: '700' as const, color: Colors.light.textSecondary, textTransform: 'uppercase' as const, letterSpacing: 0.5 },
+  swapChipValue: { fontSize: 14, fontWeight: '700' as const, color: Colors.light.text },
+  primaryCta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 16, borderRadius: 18 },
+  primaryCtaText: { fontSize: 16, fontWeight: '800' as const, color: '#FFFFFF' },
+  secondaryBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16, backgroundColor: Colors.light.background, borderWidth: 1, borderColor: Colors.light.borderLight },
+  secondaryBtnText: { fontSize: 14, fontWeight: '700' as const, color: Colors.light.text },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
+  linkText: { fontSize: 14, fontWeight: '700' as const, color: Colors.light.primary },
+  hintText: { fontSize: 13, color: Colors.light.textSecondary },
   overviewCard: { backgroundColor: Colors.light.background, borderRadius: 18, padding: 18, gap: 16, borderWidth: 1, borderColor: Colors.light.borderLight },
   overviewLabel: { fontSize: 12, color: Colors.light.textSecondary, fontWeight: '600' as const },
   overviewValue: { fontSize: 16, fontWeight: '700' as const, color: Colors.light.text, lineHeight: 22 },
@@ -387,11 +453,9 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: Colors.light.primary, borderColor: Colors.light.primary },
   chipText: { fontSize: 13, color: Colors.light.textSecondary, fontWeight: '600' as const },
   chipTextActive: { color: '#FFFFFF' },
-  textArea: { borderRadius: 16, borderWidth: 1, borderColor: Colors.light.borderLight, backgroundColor: Colors.light.background, padding: 16, minHeight: 96, fontSize: 14, color: Colors.light.text, textAlignVertical: 'top' as const },
-  actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16 },
+  textArea: { borderRadius: 16, borderWidth: 1, borderColor: Colors.light.borderLight, backgroundColor: Colors.light.background, padding: 16, minHeight: 76, fontSize: 14, color: Colors.light.text, textAlignVertical: 'top' as const },
+  actionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16 },
   actionBtnText: { fontSize: 14, fontWeight: '700' as const, color: '#0B1220' },
-  declineBtnStyle: { backgroundColor: 'rgba(239,68,68,0.12)', borderWidth: 1, borderColor: 'rgba(239,68,68,0.35)' },
-  locationCard: { backgroundColor: Colors.light.background, borderRadius: 18, padding: 18, gap: 14, borderWidth: 1, borderColor: Colors.light.borderLight },
   locationInput: { flex: 1, borderRadius: 14, borderWidth: 1, borderColor: Colors.light.borderLight, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: Colors.light.text, backgroundColor: Colors.light.backgroundSecondary },
   saveBtn: { paddingHorizontal: 18, paddingVertical: 12, borderRadius: 14, backgroundColor: Colors.light.primary },
   noteBubble: { borderRadius: 16, padding: 14, gap: 6 },
@@ -401,12 +465,9 @@ const styles = StyleSheet.create({
   noteTimestamp: { fontSize: 12, color: Colors.light.textSecondary },
   messageInput: { flex: 1, borderRadius: 16, borderWidth: 1, borderColor: Colors.light.borderLight, backgroundColor: Colors.light.background, paddingHorizontal: 16, paddingVertical: 14, fontSize: 14, color: Colors.light.text },
   sendBtn: { width: 52, height: 52, borderRadius: 26, backgroundColor: '#38BDF8', alignItems: 'center', justifyContent: 'center' },
-  calendarBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16, backgroundColor: '#6366F1' },
-  calendarBtnAdded: { backgroundColor: 'rgba(16,185,129,0.15)', borderWidth: 1, borderColor: 'rgba(16,185,129,0.35)' },
-  calendarBtnText: { fontSize: 14, fontWeight: '700' as const, color: '#FFFFFF' },
-  exportBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16, backgroundColor: 'rgba(59,130,246,0.15)', borderWidth: 1, borderColor: 'rgba(59,130,246,0.35)' },
-  callBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16 },
-  callBtnText: { fontSize: 14, fontWeight: '700' as const, color: '#FFFFFF' },
+  exportBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 16, backgroundColor: 'rgba(59,130,246,0.15)', borderWidth: 1, borderColor: 'rgba(59,130,246,0.35)' },
+  quietBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 10 },
+  quietBtnText: { fontSize: 13, fontWeight: '600' as const, color: Colors.light.textSecondary },
   acceptCard: { backgroundColor: 'rgba(52,211,153,0.08)', borderWidth: 1.5, borderColor: 'rgba(52,211,153,0.3)', borderRadius: 20, padding: 20, gap: 14 },
   acceptTitle: { fontSize: 17, fontWeight: '700' as const, color: Colors.light.text },
   acceptDesc: { fontSize: 14, color: Colors.light.textSecondary, lineHeight: 20 },
